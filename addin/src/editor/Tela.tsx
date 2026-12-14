@@ -94,7 +94,7 @@ function novaCaixa(c: Caixa, a: Alca, dx: number, dy: number): Caixa {
 }
 
 type Gesto =
-  | { tipo: "mover"; ids: string[]; conector: string | null; inicio: [number, number]; base: Diagrama; movido: boolean; tela: [number, number] }
+  | { tipo: "mover"; ids: string[]; conector: string | null; inicio: [number, number]; base: Diagrama; movido: boolean; tela: [number, number]; pressionado?: string; duplo?: boolean }
   | { tipo: "laco"; inicio: [number, number]; somar: string[] }
   | { tipo: "ponta"; id: string; ponta: "de" | "para"; base: Diagrama; ultimo: [number, number] }
   | { tipo: "rotulo"; id: string; inicio: [number, number]; base: Diagrama; movido: boolean; tela: [number, number] }
@@ -112,6 +112,8 @@ export function Tela(p: Props) {
     setLacoEstado(c);
   };
   const [guias, setGuias] = useState<Guia[]>([]);
+  /** Último clique num elemento, para reconhecer o duplo clique mesmo com a captura do ponteiro (que desvia o evento nativo). */
+  const ultimoToque = useRef<{ id: string; t: number; x: number; y: number } | null>(null);
   const { largura, altura } = d.tela;
   const { w: vw, h: vh, k } = areaDoDesenho(d);
   const zk = zoom * k;
@@ -146,8 +148,8 @@ export function Tela(p: Props) {
     }
   }
 
-  function iniciarMover(e: PE, ids: string[], conector: string | null) {
-    gesto.current = { tipo: "mover", ids, conector, inicio: ponto(e), base: d, movido: false, tela: [e.clientX, e.clientY] };
+  function iniciarMover(e: PE, ids: string[], conector: string | null, pressionado?: string, duplo?: boolean) {
+    gesto.current = { tipo: "mover", ids, conector, inicio: ponto(e), base: d, movido: false, tela: [e.clientX, e.clientY], pressionado, duplo };
     p.onGestoInicio();
     capturar(e);
   }
@@ -158,7 +160,13 @@ export function Tela(p: Props) {
     if (p.ferramenta === "conectar") return p.onClicarElemento(id);
     if (p.ferramenta !== "selecionar") return;
     const jaSelecionado = p.selecao.ids.includes(id);
-    const ids = e.shiftKey
+    // Shift ou Ctrl (Cmd) + clique soma ou tira uma forma da seleção.
+    const somar = e.shiftKey || e.ctrlKey || e.metaKey;
+    const agora = performance.now();
+    const ult = ultimoToque.current;
+    const duplo = !somar && !!ult && ult.id === id && agora - ult.t < 450 && Math.hypot(e.clientX - ult.x, e.clientY - ult.y) < 6;
+    ultimoToque.current = duplo || somar ? null : { id, t: agora, x: e.clientX, y: e.clientY };
+    const ids = somar
       ? jaSelecionado
         ? p.selecao.ids.filter((x) => x !== id)
         : [...p.selecao.ids, id]
@@ -166,7 +174,7 @@ export function Tela(p: Props) {
         ? p.selecao.ids
         : [id];
     p.onSelecionar({ ids, conector: null });
-    if (ids.includes(id)) iniciarMover(e, ids, null);
+    if (ids.includes(id)) iniciarMover(e, ids, null, id, duplo);
   }
 
   function aoPressionarConector(e: PE, id: string) {
@@ -334,6 +342,11 @@ export function Tela(p: Props) {
       setLaco(null);
       return;
     }
+    // Segundo clique rápido, sem arrastar: abre a edição do texto (o texto é editado ao soltar, para o campo não perder o foco).
+    if (g.tipo === "mover" && g.duplo && !g.movido && g.pressionado) {
+      const el = g.base.elementos.find((x) => x.id === g.pressionado);
+      if (el && "texto" in el) p.onEditar({ tipo: "e", id: el.id });
+    }
     p.onGestoFim();
   }
 
@@ -341,8 +354,8 @@ export function Tela(p: Props) {
     const [x, y] = ponto(e);
     if (p.ferramenta === "selecionar") {
       // Arrastar no vazio desenha um laço de seleção; um clique simples só limpa a seleção.
-      gesto.current = { tipo: "laco", inicio: [x, y], somar: e.shiftKey ? p.selecao.ids : [] };
-      if (!e.shiftKey) p.onSelecionar({ ids: [], conector: null });
+      gesto.current = { tipo: "laco", inicio: [x, y], somar: e.shiftKey || e.ctrlKey || e.metaKey ? p.selecao.ids : [] };
+      if (!(e.shiftKey || e.ctrlKey || e.metaKey)) p.onSelecionar({ ids: [], conector: null });
       capturar(e);
       return;
     }

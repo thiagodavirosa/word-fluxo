@@ -1,5 +1,6 @@
 import type { Diagrama, Elemento, LinhaTexto } from "./esquema";
 import { desenharFigura, ehFigura, ajusteTextoFigura } from "./figuras";
+import { ajustarLinhas, larguraDoTexto } from "./medidas";
 import { controlesDaCurva, pontosDoConector, type Ponto } from "./rotas";
 import { temas, tecnico, type Tema } from "./tema";
 
@@ -109,21 +110,28 @@ function rotulos(
   p: Pintura,
   t: Tema,
   base: number,
+  /** Largura em que o texto quebra de linha sozinho; sem valor, só valem as quebras escritas. */
+  larguraMax?: number | null,
 ): { linhas: Linha[]; passo: number } {
+  const partes = (s: string, tam: number, negrito: boolean) => (!s ? [] : larguraMax ? ajustarLinhas(s, larguraMax, tam, negrito) : linhasDe(s));
   if (e.linhas?.length) {
-    const ls = e.linhas.map((l, i) => ({
-      t: l.texto,
-      tam: l.tamanho ?? (l.secundario ? t.tamSub : base),
-      negrito: !!l.negrito,
-      cor: l.cor ?? (l.secundario ? p.sub : p.texto),
-      dy: i > 0 ? (l.dy ?? 15) : undefined,
-    }));
+    const ls = e.linhas.flatMap((l, i) => {
+      const tam = l.tamanho ?? (l.secundario ? t.tamSub : base);
+      return partes(l.texto, tam, !!l.negrito).map((s, k) => ({
+        t: s,
+        tam,
+        negrito: !!l.negrito,
+        cor: l.cor ?? (l.secundario ? p.sub : p.texto),
+        dy: i > 0 || k > 0 ? (k > 0 ? 15 : (l.dy ?? 15)) : undefined,
+      }));
+    });
     return { linhas: ls, passo: 15 };
   }
   const tam = e.tamanho ?? base;
-  const titulo = linhasDe(e.texto).map((s) => ({ t: s, tam, negrito: !!(e.negrito ?? e.subtitulo), cor: p.texto }));
-  const sub = linhasDe(e.subtitulo).map((s, i) => ({ t: s, tam: t.tamSub, negrito: false, cor: p.sub, dy: i > 0 ? e.espacamentoSub : undefined }));
-  return { linhas: [...titulo, ...sub], passo: e.espacamento ?? (e.subtitulo ? 17 : 15) };
+  const negrito = !!(e.negrito ?? e.subtitulo);
+  const titulo = partes(e.texto, tam, negrito).map((s) => ({ t: s, tam, negrito, cor: p.texto }));
+  const sub = partes(e.subtitulo ?? "", t.tamSub, false).map((s, i) => ({ t: s, tam: t.tamSub, negrito: false, cor: p.sub, dy: i > 0 ? e.espacamentoSub : undefined }));
+  return { linhas: [...titulo, ...(e.subtitulo ? sub : [])], passo: e.espacamento ?? (e.subtitulo ? 17 : 15) };
 }
 
 function tracoAttr(traco: string | undefined, t: Tema): string {
@@ -154,7 +162,7 @@ function renderElementoBase(e: Elemento, d: Diagrama, t: Tema): string {
     case "caixa":
     case "nota": {
       const p = pintura(e.forma === "nota" ? { ...e, estilo: e.estilo ?? "secundario" } : e, t);
-      const { linhas, passo } = rotulos(e, p, t, base);
+      const { linhas, passo } = rotulos(e, p, t, base, larguraDoTexto(e));
       return (
         `<rect x="${num(e.x)}" y="${num(e.y)}" width="${num(e.w)}" height="${num(e.h)}" rx="${"raio" in e && e.raio !== undefined ? e.raio : t.raio}" ${attrsPintura(p)}/>` +
         blocoCentrado(linhas, ...posTexto(e), passo, "alinhamento" in e && e.alinhamento ? e.alinhamento : "meio")
@@ -162,7 +170,7 @@ function renderElementoBase(e: Elemento, d: Diagrama, t: Tema): string {
     }
     case "decisao": {
       const p = pintura(e, t);
-      const { linhas, passo } = rotulos(e, p, t, base);
+      const { linhas, passo } = rotulos(e, p, t, base, larguraDoTexto(e));
       const pts = [
         [e.x, e.y + e.h / 2],
         [e.x + e.w / 2, e.y],
@@ -195,7 +203,7 @@ function renderElementoBase(e: Elemento, d: Diagrama, t: Tema): string {
     case "chaveDireita":
     case "balao": {
       const p = pintura(e, t);
-      const { linhas, passo } = rotulos(e, p, t, base);
+      const { linhas, passo } = rotulos(e, p, t, base, larguraDoTexto(e));
       const [tx, ty] = posTexto(e);
       return (
         desenharFigura(e.forma, e.x, e.y, e.w, e.h, attrsPintura(p), t.raio) +
