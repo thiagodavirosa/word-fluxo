@@ -44,8 +44,11 @@ import {
   atualizarConector,
   atualizarElemento,
   avisosDeTexto,
+  colar,
   conectar,
+  copiar,
   duplicar,
+  type AreaDeTransferencia,
   ligarPorProximidade,
   verificar,
   type Alerta,
@@ -66,6 +69,30 @@ import { Verificacao } from "./Verificacao";
 import { Divisor, Faixa, LARGURA_FAIXA, useLarguraGuardada } from "./Divisor";
 import { vocabularioAtual } from "../vocabulario";
 import { Tela, type Alvo, type Selecao } from "./Tela";
+
+/** Área copiada (Ctrl+C/Ctrl+X), guardada no navegador para colar também em outra figura aberta depois. */
+const CHAVE_AREA = "fluxo-word:area-copiada";
+interface Copiado {
+  de: string;
+  area: AreaDeTransferencia;
+}
+
+function lerCopiado(): Copiado | null {
+  try {
+    const t = localStorage.getItem(CHAVE_AREA);
+    return t ? (JSON.parse(t) as Copiado) : null;
+  } catch {
+    return null;
+  }
+}
+
+function guardarCopiado(c: Copiado) {
+  try {
+    localStorage.setItem(CHAVE_AREA, JSON.stringify(c));
+  } catch {
+    /* sem armazenamento: o que foi copiado vale só até fechar o editor */
+  }
+}
 
 const useStyles = makeStyles({
   raiz: { display: "grid", gridTemplateRows: "auto auto 1fr auto", height: "100vh", background: tokens.colorNeutralBackground3, fontFamily: tokens.fontFamilyBase, color: tokens.colorNeutralForeground1 },
@@ -248,6 +275,37 @@ export function Editor({ inicial, rotuloAplicar, onAplicar, onCancelar }: Props)
     setSelecao({ ids: r.ids, conector: null });
   };
 
+  // Memória própria além do armazenamento do navegador, para funcionar mesmo sem ele.
+  const copiado = useRef<Copiado | null>(null);
+  const colagens = useRef(0);
+
+  const copiarSelecao = () => {
+    const area = copiar(d, selecao.ids);
+    if (!area) return false;
+    copiado.current = { de: d.id, area };
+    guardarCopiado(copiado.current);
+    colagens.current = 0;
+    return true;
+  };
+
+  const recortarSelecao = () => {
+    if (!copiarSelecao()) return false;
+    apagar();
+    colagens.current = -1; // depois de recortar, a primeira colagem volta ao mesmo lugar
+    return true;
+  };
+
+  const colarCopiado = () => {
+    const c = lerCopiado() ?? copiado.current;
+    if (!c) return false;
+    // Nesta figura, cada colagem desce 16 px a mais; em outra figura, a primeira cai na mesma posição de origem.
+    const passo = c.de === d.id ? 16 * ++colagens.current : 16 * colagens.current++;
+    const r = colar(d, c.area, passo, passo);
+    h.aplicar(() => r.diagrama);
+    setSelecao({ ids: r.ids, conector: null });
+    return true;
+  };
+
   const ordem = (modo: ModoOrdem) => {
     if (selecao.ids.length > 0) h.aplicar((x) => reordenar(x, selecao.ids, modo));
     else if (selecao.conector) h.aplicar((x) => reordenarConector(x, selecao.conector!, modo));
@@ -333,6 +391,13 @@ export function Editor({ inicial, rotuloAplicar, onAplicar, onCancelar }: Props)
       if (ctrl && e.key.toLowerCase() === "z" && !e.shiftKey) h.desfazer();
       else if (ctrl && (e.key.toLowerCase() === "y" || (e.key.toLowerCase() === "z" && e.shiftKey))) h.refazer();
       else if (ctrl && e.key.toLowerCase() === "d") duplicarSelecao();
+      else if (ctrl && e.key.toLowerCase() === "c") {
+        if (!copiarSelecao()) return;
+      } else if (ctrl && e.key.toLowerCase() === "x") {
+        if (!recortarSelecao()) return;
+      } else if (ctrl && e.key.toLowerCase() === "v") {
+        if (!colarCopiado()) return;
+      }
       else if (ctrl && e.key === "]") ordem(e.shiftKey ? "frente" : "avancar");
       else if (ctrl && e.key === "[") ordem(e.shiftKey ? "tras" : "recuar");
       else if (ctrl && e.key.toLowerCase() === "a") setSelecao({ ids: d.elementos.map((x) => x.id), conector: null });
@@ -617,7 +682,7 @@ export function Editor({ inicial, rotuloAplicar, onAplicar, onCancelar }: Props)
       <div className={s.rodape} role="status">
         <Text size={200}>{rotuloSelecao}</Text>
         <Text size={200} style={{ color: erro ? tokens.colorPaletteRedForeground1 : undefined, flex: 1 }}>
-          {erro || dica || info || "Dica: arraste formas do painel para a tela; clique duas vezes num elemento para editar o texto."}
+          {erro || dica || info || "Dica: arraste formas do painel para a tela; clique duas vezes num elemento para editar o texto. Ao arrastar, linhas rosa mostram o alinhamento (Alt desliga)."}
         </Text>
         <Text size={200}>
           {d.tela.largura} × {d.tela.altura}
