@@ -26,6 +26,16 @@ export function quebrarLinhas(texto: string, larguraMax: number, tamanho: number
     .join("\n");
 }
 
+/** A estimativa de largura é cerca de 6% maior que o texto real: só quebra o que passa disso. */
+export const FOLGA = 1.06;
+
+/** Quebra só as linhas que passam de `larguraMax`; as que cabem ficam exatamente como foram escritas. */
+export function ajustarLinhas(texto: string, larguraMax: number, tamanho: number, negrito = false): string[] {
+  return texto
+    .split("\n")
+    .flatMap((l) => (estimarLargura(l, tamanho, negrito) <= larguraMax * FOLGA ? [l] : quebrarLinhas(l, larguraMax, tamanho, negrito).split("\n")));
+}
+
 export interface Aviso {
   id: string;
   mensagem: string;
@@ -39,7 +49,12 @@ function areaUtil(e: Elemento): { w: number; h: number; tam: number; negrito: bo
   return null;
 }
 
-/** Textos que não cabem na caixa (RF-20). */
+/** Largura em que o texto de uma forma quebra de linha sozinho; null para formas sem texto dentro. */
+export function larguraDoTexto(e: Elemento): number | null {
+  return areaUtil(e)?.w ?? null;
+}
+
+/** Textos que não cabem na caixa (RF-20). Linhas longas são quebradas ao desenhar; sobra aviso se uma palavra não cabe ou se o texto fica alto demais. */
 export function avisosDeTexto(d: Diagrama): Aviso[] {
   const base = d.tela.fonteBase ?? 13;
   const avisos: Aviso[] = [];
@@ -47,10 +62,10 @@ export function avisosDeTexto(d: Diagrama): Aviso[] {
     const area = areaUtil(e);
     if (!area || !("texto" in e) || !e.texto) continue;
     const tam = ("tamanho" in e && e.tamanho) || base;
-    const linhas = e.texto.split("\n");
+    const linhas = ajustarLinhas(e.texto, area.w, tam, area.negrito);
     const sub = e.forma === "caixa" && e.subtitulo ? e.subtitulo.split("\n").length : 0;
     const larguraMax = Math.max(...linhas.map((l) => estimarLargura(l, tam, area.negrito)));
-    if (larguraMax > area.w) avisos.push({ id: e.id, mensagem: `Texto mais largo que a caixa (${Math.round(larguraMax)} > ${Math.round(area.w)})` });
+    if (larguraMax > area.w * FOLGA) avisos.push({ id: e.id, mensagem: `Palavra mais larga que a caixa (${Math.round(larguraMax)} > ${Math.round(area.w)})` });
     else if ((linhas.length + sub) * 15 > area.h + 8) avisos.push({ id: e.id, mensagem: "Texto mais alto que a caixa" });
   }
   return avisos;

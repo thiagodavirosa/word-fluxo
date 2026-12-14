@@ -163,6 +163,50 @@ export function duplicar(d: Diagrama, ids: string[]): { diagrama: Diagrama; ids:
   return { diagrama: atual, ids: [...novos.values()] };
 }
 
+/** Cópia de elementos (com o conteúdo de grupos e raias) e dos conectores entre eles, pronta para colar em qualquer figura. */
+export interface AreaDeTransferencia {
+  elementos: Elemento[];
+  conectores: Conector[];
+  estilos?: Record<string, EstiloNomeado>;
+}
+
+export function copiar(d: Diagrama, ids: string[]): AreaDeTransferencia | null {
+  const alvo = comConteudo(d, ids);
+  const elementos = d.elementos.filter((e) => alvo.has(e.id));
+  if (elementos.length === 0) return null;
+  const conectores = d.conectores.filter((c) => c.de && c.para && alvo.has(c.de) && alvo.has(c.para));
+  const nomes = new Set(elementos.map((e) => e.estiloNome).filter((n): n is string => !!n));
+  const estilos = d.estilos ? Object.fromEntries(Object.entries(d.estilos).filter(([n]) => nomes.has(n))) : undefined;
+  return JSON.parse(JSON.stringify({ elementos, conectores, estilos: estilos && Object.keys(estilos).length ? estilos : undefined }));
+}
+
+/** Cola a área copiada com ids novos, deslocada de (dx, dy); devolve os ids dos elementos colados. */
+export function colar(d: Diagrama, area: AreaDeTransferencia, dx: number, dy: number): { diagrama: Diagrama; ids: string[] } {
+  const novos = new Map<string, string>();
+  let atual: Diagrama = { ...d, estilos: area.estilos ? { ...area.estilos, ...d.estilos } : d.estilos };
+  for (const e of area.elementos) {
+    const id = proximoId(atual, e.forma[0] + "c");
+    atual = { ...atual, elementos: [...atual.elementos, deslocar({ ...e, id }, dx, dy)] };
+    novos.set(e.id, id);
+  }
+  // Os filhos de um grupo podem vir depois dele na lista: liga-os aos ids novos só depois de criar todos.
+  atual = {
+    ...atual,
+    elementos: atual.elementos.map((e) =>
+      e.forma === "grupo" && e.filhos && [...novos.values()].includes(e.id)
+        ? { ...e, filhos: e.filhos.map((f) => novos.get(f)).filter((f): f is string => !!f) }
+        : e,
+    ),
+  };
+  for (const c of area.conectores) {
+    const id = proximoId(atual, "k");
+    const pontos = c.pontos?.map(([x, y]) => [x + dx, y + dy] as Ponto);
+    const depois = c.depois ? novos.get(c.depois) : undefined;
+    atual = { ...atual, conectores: [...atual.conectores, { ...c, id, de: c.de && novos.get(c.de), para: c.para && novos.get(c.para), pontos, depois }] };
+  }
+  return { diagrama: atual, ids: area.elementos.map((e) => novos.get(e.id)!) };
+}
+
 export function conectar(d: Diagrama, de: string, para: string): { diagrama: Diagrama; id: string } {
   const id = proximoId(d, "k");
   return { diagrama: { ...d, conectores: [...d.conectores, { id, de, para, seta: "fim", estilo: "normal" }] }, id };

@@ -3,7 +3,11 @@ import {
   areaDoDesenho,
   caixaDoRotulo,
   caminhoDoConector,
+  comConteudo,
   elementoNoPonto,
+  encaixarEmGuias,
+  listarGuias,
+  type Guia,
   ligarExtremidade,
   limites,
   moverConector,
@@ -55,6 +59,9 @@ type Alca = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 const ALCAS: Alca[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 const GRADE = 4;
 const AZUL = "#2f6fdc";
+const MAGENTA = "#e5006a";
+/** Distância, em pixels da tela, a partir da qual uma forma "gruda" no alinhamento de outra. */
+const IMA_PX = 6;
 
 function posicaoAlca(c: Caixa, a: Alca): [number, number] {
   const x = a.includes("w") ? c.x : a.includes("e") ? c.x + c.w : c.x + c.w / 2;
@@ -87,7 +94,7 @@ function novaCaixa(c: Caixa, a: Alca, dx: number, dy: number): Caixa {
 }
 
 type Gesto =
-  | { tipo: "mover"; ids: string[]; conector: string | null; inicio: [number, number]; base: Diagrama; movido: boolean; tela: [number, number] }
+  | { tipo: "mover"; ids: string[]; conector: string | null; inicio: [number, number]; base: Diagrama; movido: boolean; tela: [number, number]; pressionado?: string; duplo?: boolean }
   | { tipo: "laco"; inicio: [number, number]; somar: string[] }
   | { tipo: "ponta"; id: string; ponta: "de" | "para"; base: Diagrama; ultimo: [number, number] }
   | { tipo: "rotulo"; id: string; inicio: [number, number]; base: Diagrama; movido: boolean; tela: [number, number] }
@@ -104,9 +111,13 @@ export function Tela(p: Props) {
     lacoRef.current = c;
     setLacoEstado(c);
   };
+  const [guias, setGuias] = useState<Guia[]>([]);
+  /** Último clique num elemento, para reconhecer o duplo clique mesmo com a captura do ponteiro (que desvia o evento nativo). */
+  const ultimoToque = useRef<{ id: string; t: number; x: number; y: number } | null>(null);
   const { largura, altura } = d.tela;
   const { w: vw, h: vh, k } = areaDoDesenho(d);
   const zk = zoom * k;
+  const ima = IMA_PX / zk;
 
   // O SVG exibido é o mesmo que será inserido no Word; só a camada de interação é desenhada à parte.
   const html = useMemo(() => renderSvg(d), [d]);
@@ -137,8 +148,8 @@ export function Tela(p: Props) {
     }
   }
 
-  function iniciarMover(e: PE, ids: string[], conector: string | null) {
-    gesto.current = { tipo: "mover", ids, conector, inicio: ponto(e), base: d, movido: false, tela: [e.clientX, e.clientY] };
+  function iniciarMover(e: PE, ids: string[], conector: string | null, pressionado?: string, duplo?: boolean) {
+    gesto.current = { tipo: "mover", ids, conector, inicio: ponto(e), base: d, movido: false, tela: [e.clientX, e.clientY], pressionado, duplo };
     p.onGestoInicio();
     capturar(e);
   }
@@ -149,7 +160,13 @@ export function Tela(p: Props) {
     if (p.ferramenta === "conectar") return p.onClicarElemento(id);
     if (p.ferramenta !== "selecionar") return;
     const jaSelecionado = p.selecao.ids.includes(id);
-    const ids = e.shiftKey
+    // Shift ou Ctrl (Cmd) + clique soma ou tira uma forma da seleção.
+    const somar = e.shiftKey || e.ctrlKey || e.metaKey;
+    const agora = performance.now();
+    const ult = ultimoToque.current;
+    const duplo = !somar && !!ult && ult.id === id && agora - ult.t < 450 && Math.hypot(e.clientX - ult.x, e.clientY - ult.y) < 6;
+    ultimoToque.current = duplo || somar ? null : { id, t: agora, x: e.clientX, y: e.clientY };
+    const ids = somar
       ? jaSelecionado
         ? p.selecao.ids.filter((x) => x !== id)
         : [...p.selecao.ids, id]
@@ -157,7 +174,7 @@ export function Tela(p: Props) {
         ? p.selecao.ids
         : [id];
     p.onSelecionar({ ids, conector: null });
-    if (ids.includes(id)) iniciarMover(e, ids, null);
+    if (ids.includes(id)) iniciarMover(e, ids, null, id, duplo);
   }
 
   function aoPressionarConector(e: PE, id: string) {
@@ -202,6 +219,47 @@ export function Tela(p: Props) {
     capturar(e);
   }
 
+  /** Caixas com que o gesto se alinha: tudo, menos o que está sendo arrastado e os fundos (grupos e raias). */
+  const alvosDeAlinhamento = (base: Diagrama, fora: Set<string>) =>
+    base.elementos.filter((x) => !fora.has(x.id) && x.forma !== "grupo" && x.forma !== "raia").map(limites);
+
+  /** Mover: gruda o conjunto arrastado nas bordas e nos centros das outras formas; Alt solta o ímã. */
+  function guiasAoMover(g: Extract<Gesto, { tipo: "mover" }>, dx: number, dy: number, livre: boolean) {
+    const alvo = comConteudo(g.base, g.ids);
+    const moveis = g.base.elementos.filter((x) => alvo.has(x.id)).map(limites);
+    if (livre || moveis.length === 0) return { dx, dy, guias: [] as Guia[] };
+    const x1 = Math.min(...moveis.map((c) => c.x));
+    const y1 = Math.min(...moveis.map((c) => c.y));
+    const x2 = Math.max(...moveis.map((c) => c.x + c.w));
+    const y2 = Math.max(...moveis.map((c) => c.y + c.h));
+    const outros = alvosDeAlinhamento(g.base, alvo);
+    const s = encaixarEmGuias({ x: x1 + dx, y: y1 + dy, w: x2 - x1, h: y2 - y1 }, outros, ima);
+    const final = { x: x1 + dx + s.dx, y: y1 + dy + s.dy, w: x2 - x1, h: y2 - y1 };
+    return { dx: dx + s.dx, dy: dy + s.dy, guias: listarGuias(final, outros) };
+  }
+
+  /** Redimensionar: só as bordas que estão sendo puxadas procuram alinhamento. */
+  function guiasAoRedimensionar(g: Extract<Gesto, { tipo: "redim" }>, c: Caixa, livre: boolean) {
+    const refsX = g.alca.includes("e") ? [1] : g.alca.includes("w") ? [0] : [];
+    const refsY = g.alca.includes("s") ? [1] : g.alca.includes("n") ? [0] : [];
+    if (livre) return { caixa: c, guias: [] as Guia[] };
+    const outros = alvosDeAlinhamento(g.base, new Set([g.id]));
+    const s = encaixarEmGuias(c, outros, ima, refsX, refsY);
+    let { x, y, w, h } = c;
+    if (g.alca.includes("e")) w += s.dx;
+    if (g.alca.includes("w")) {
+      x += s.dx;
+      w -= s.dx;
+    }
+    if (g.alca.includes("s")) h += s.dy;
+    if (g.alca.includes("n")) {
+      y += s.dy;
+      h -= s.dy;
+    }
+    const caixa = { x, y, w: Math.max(16, w), h: Math.max(16, h) };
+    return { caixa, guias: listarGuias(caixa, outros, refsX, refsY) };
+  }
+
   function aoMover(e: PE) {
     const g = gesto.current;
     if (!g) return;
@@ -237,12 +295,20 @@ export function Tela(p: Props) {
       }
       dx = encaixar(dx);
       dy = encaixar(dy);
-      p.onPrever(g.conector ? moverConector(g.base, g.conector, dx, dy) : mover(g.base, g.ids, dx, dy));
+      if (g.conector) {
+        p.onPrever(moverConector(g.base, g.conector, dx, dy));
+      } else {
+        const r = guiasAoMover(g, dx, dy, e.altKey);
+        setGuias(r.guias);
+        p.onPrever(mover(g.base, g.ids, r.dx, r.dy));
+      }
     } else {
       const c = novaCaixa(g.caixa, g.alca, dx, dy);
       const sx = encaixar(c.x);
       const sy = encaixar(c.y);
-      p.onPrever(redimensionar(g.base, g.id, { x: sx, y: sy, w: encaixar(c.x + c.w) - sx, h: encaixar(c.y + c.h) - sy }));
+      const r = guiasAoRedimensionar(g, { x: sx, y: sy, w: encaixar(c.x + c.w) - sx, h: encaixar(c.y + c.h) - sy }, e.altKey);
+      setGuias(r.guias);
+      p.onPrever(redimensionar(g.base, g.id, r.caixa));
     }
   }
 
@@ -250,6 +316,7 @@ export function Tela(p: Props) {
     const g = gesto.current;
     if (!g) return;
     gesto.current = null;
+    setGuias([]);
     if (g.tipo === "ponta") {
       // Soltar sobre um elemento prende a ponta nele (no lado mais próximo); no vazio, a ponta fica solta.
       const [x, y] = g.ultimo;
@@ -275,6 +342,11 @@ export function Tela(p: Props) {
       setLaco(null);
       return;
     }
+    // Segundo clique rápido, sem arrastar: abre a edição do texto (o texto é editado ao soltar, para o campo não perder o foco).
+    if (g.tipo === "mover" && g.duplo && !g.movido && g.pressionado) {
+      const el = g.base.elementos.find((x) => x.id === g.pressionado);
+      if (el && "texto" in el) p.onEditar({ tipo: "e", id: el.id });
+    }
     p.onGestoFim();
   }
 
@@ -282,8 +354,8 @@ export function Tela(p: Props) {
     const [x, y] = ponto(e);
     if (p.ferramenta === "selecionar") {
       // Arrastar no vazio desenha um laço de seleção; um clique simples só limpa a seleção.
-      gesto.current = { tipo: "laco", inicio: [x, y], somar: e.shiftKey ? p.selecao.ids : [] };
-      if (!e.shiftKey) p.onSelecionar({ ids: [], conector: null });
+      gesto.current = { tipo: "laco", inicio: [x, y], somar: e.shiftKey || e.ctrlKey || e.metaKey ? p.selecao.ids : [] };
+      if (!(e.shiftKey || e.ctrlKey || e.metaKey)) p.onSelecionar({ ids: [], conector: null });
       capturar(e);
       return;
     }
@@ -437,6 +509,25 @@ export function Tela(p: Props) {
         })}
 
         {laco && <rect x={laco.x} y={laco.y} width={laco.w} height={laco.h} fill={AZUL} fillOpacity={0.08} stroke={AZUL} strokeWidth={1 / zk} strokeDasharray={`${4 / zk} ${3 / zk}`} pointerEvents="none" />}
+
+        {guias.map((g) => {
+          const extra = 8 / zk;
+          const a = g.de - extra;
+          const b = g.ate + extra;
+          return (
+            <line
+              key={`${g.eixo}${g.pos}`}
+              x1={g.eixo === "x" ? g.pos : a}
+              x2={g.eixo === "x" ? g.pos : b}
+              y1={g.eixo === "x" ? a : g.pos}
+              y2={g.eixo === "x" ? b : g.pos}
+              stroke={MAGENTA}
+              strokeWidth={1 / zk}
+              strokeDasharray={`${4 / zk} ${3 / zk}`}
+              pointerEvents="none"
+            />
+          );
+        })}
 
         {unico && temCaixa(unico) && p.ferramenta === "selecionar" &&
           ALCAS.map((a) => {

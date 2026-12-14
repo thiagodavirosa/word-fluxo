@@ -3,6 +3,7 @@ export * from "./tema";
 export * from "./rotas";
 export * from "./medidas";
 export * from "./ops";
+export * from "./guias";
 export { renderSvg, caminho, camadas, caminhoDoConector, elementoEfetivo, corDoTexto, ancoraDoRotulo, caixaDoRotulo, areaDoDesenho } from "./render";
 export * from "./catalogo";
 export * from "./textos";
